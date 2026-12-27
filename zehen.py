@@ -23842,6 +23842,9 @@ class HUD:
         self.flow_open = False  # folded into its chip; a click opens the whole workflow
         self.show_ev = None  # set by a second start of ZEHEN: open the panel
         self._gc_at, self._gc_n = 0.0, 0
+        self.persistent_ui = True
+        self._make_taskbar_window()
+        self._start_tray_icon()
         if sys.platform == "win32":
             k32.CreateEventW.restype = ctypes.c_void_p
             self.show_ev = k32.CreateEventW(None, False, False, SHOW_EVENT)
@@ -23873,6 +23876,60 @@ class HUD:
         self.cfg["buddy_at"] = None if docked else [int(hx), int(hy)]
         save_config(self.cfg)
 
+    def _make_taskbar_window(self):
+        """A normal taskbar and Alt+Tab window for controlling ZEHEN."""
+        win = self.taskbar_win = tk.Toplevel(self.root)
+        win.title("ZEHEN")
+        win.geometry("300x164")
+        win.resizable(False, False)
+        win.configure(bg="#101722")
+        if (BASE / "zehen.ico").exists():
+            with contextlib.suppress(Exception):
+                win.iconbitmap(default=str(BASE / "zehen.ico"))
+        win.protocol("WM_DELETE_WINDOW", self.minimize_to_tray)
+        tk.Label(win, text="ZEHEN", bg="#101722", fg="#e8f5ff", font=("Segoe UI", 17, "bold")).pack(pady=(14, 3))
+        tk.Label(win, text="Your voice-controlled desktop assistant", bg="#101722", fg="#9fb2c8", font=("Segoe UI", 9)).pack(pady=(0, 12))
+        row = tk.Frame(win, bg="#101722")
+        row.pack()
+        for label, command in (("Open widget", self.show_widget), ("Pause / Resume", self.toggle_pause), ("Exit", self.quit)):
+            tk.Button(row, text=label, command=command, bg="#203247", fg="white", activebackground="#31516e", activeforeground="white", relief="flat", padx=9, pady=7).pack(side="left", padx=4)
+        tk.Label(win, text="Closing this window keeps ZEHEN running in the tray.", bg="#101722", fg="#8296aa", font=("Segoe UI", 8)).pack(pady=(12, 0))
+
+    def show_widget(self):
+        self.open_panel()
+        with contextlib.suppress(Exception):
+            self.taskbar_win.deiconify()
+            self.taskbar_win.lift()
+
+    def minimize_to_tray(self):
+        with contextlib.suppress(Exception):
+            self.taskbar_win.withdraw()
+
+    def _start_tray_icon(self):
+        """Tray callbacks are marshalled onto Tk's thread."""
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+            image = Image.new("RGBA", (64, 64), (12, 20, 32, 255))
+            draw = ImageDraw.Draw(image)
+            draw.rounded_rectangle((5, 5, 59, 59), radius=14, fill=(25, 190, 205, 255))
+            draw.text((23, 13), "Z", fill=(8, 20, 32, 255))
+            menu = pystray.Menu(
+                pystray.MenuItem("Open widget", lambda icon, item: self.root.after(0, self.show_widget)),
+                pystray.MenuItem("Show taskbar window", lambda icon, item: self.root.after(0, self._show_taskbar)),
+                pystray.MenuItem("Pause / Resume", lambda icon, item: self.root.after(0, self.toggle_pause)),
+                pystray.MenuItem("Exit", lambda icon, item: self.root.after(0, self.quit)))
+            self.tray_icon = pystray.Icon("ZEHEN", image, "ZEHEN", menu)
+            threading.Thread(target=self.tray_icon.run, daemon=True).start()
+        except Exception:
+            self.tray_icon = None
+            traceback.print_exc()
+
+    def _show_taskbar(self):
+        with contextlib.suppress(Exception):
+            self.taskbar_win.deiconify()
+            self.taskbar_win.lift()
+            self.taskbar_win.focus_force()
     def toggle_pause(self):
         self.t.paused = not self.t.paused
 
@@ -24271,6 +24328,9 @@ class HUD:
         finishes, and the process ends. Tk is not asked to tear down every widget one by one first: every crash on
         closing ("alloc: invalid block", 5 of 5) was Tcl's allocator tripping during that teardown after long use."""
         self.t.running = False
+        if getattr(self, "tray_icon", None):
+            with contextlib.suppress(Exception):
+                self.tray_icon.stop()
         if getattr(self, "aura", None):
             self.aura.close()
         if getattr(self, "sprite", None):
@@ -25645,9 +25705,10 @@ class HUD:
         self.dwell(now, w, h, x0, y0)
 
     def dwell(self, now, w, h, x0, y0):
-        """Leave the open panel (Home) alone a few seconds and it folds back into the gear; click outside it or go to
-        another window and it folds at once, on any tab. It opens only from the gear: pointing at the pill never
-        opens it."""
+        """Keep the widget available; control it from the taskbar or system tray."""
+        if getattr(self, "persistent_ui", False):
+            self.left_at = None
+            return
         cx, cy = self.mouse  # the buddy's eyes follow it too
         inside = x0 <= cx <= x0 + w and y0 <= cy <= y0 + h
         over = inside and time.monotonic() > _SELF_POINTER[0]  # not her own clicks
